@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>JCG NAVIGATION - HORN SYSTEM v6.9</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Segoe UI', sans-serif; }
+        #ui { 
+            position: absolute; top: 20px; left: 20px; z-index: 100; 
+            background: rgba(35, 35, 35, 0.95); 
+            padding: 15px; border-radius: 12px; color: white; 
+            border: 1px solid #555; width: 320px; pointer-events: none; 
+        }
+        #speed-meter { font-family: monospace; color: #ffcc00; font-size: 1.5em; text-align: center; }
+        .controls-hint { font-size: 10px; color: #777; margin-top: 10px; border-top: 1px solid #444; padding-top: 10px; line-height: 1.4; }
+        .ui-select { 
+            width: 100%; padding: 4px; background: #222; color: #fff; 
+            border: 1px solid #555; border-radius: 4px; margin-top: 5px; 
+            font-size: 12px; pointer-events: auto;
+        }
+        #center-dot {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 6px;
+            height: 6px;
+            background-color: #00ff88;
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 99;
+            pointer-events: none;
+            box-shadow: 0 0 8px rgba(0, 255, 136, 0.8);
+            border: 1px solid rgba(0, 0, 0, 0.5);
+        }
+    </style>
+</head>
+<body>
+
+<div id="center-dot"></div>
+
+<div id="ui">
+    <div style="text-align:center; color:#eee; font-weight:bold; letter-spacing: 1px;">SHIP SIMULATOR v6.9</div>
+    <div class="label" style="font-size: 11px; color: #aaa; font-weight: bold; margin: 8px 0 3px 0;">MODEL LOADING (.glb / .gltf)</div>
+    <input type="file" id="shipFile" accept=".glb,.gltf" style="pointer-events: auto;">
+    <hr style="border:0; border-top:1px solid #444; margin:10px 0;">
+    <div class="label" style="font-size: 11px; color: #aaa; font-weight: bold; margin: 8px 0 3px 0;">MODE: <span id="mode-text" style="color:#ffcc00;">SHIP CONTROL</span></div>
+    <div id="speed-meter">0.0 kt</div>
+    
+    <div class="label" style="font-size: 11px; color: #aaa; font-weight: bold; margin: 10px 0 3px 0;">AIRCRAFT HEIGHT OFF: <span id="laser-val">0</span></div>
+    <input type="range" id="laserRange" min="-50" max="50" value="0" style="width: 100%; pointer-events: auto;">
+
+    <div class="label" style="font-size: 11px; color: #aaa; font-weight: bold; margin: 8px 0 3px 0;">ACTIVE ELEVATOR: <span id="elevator-text" style="color:#00ff88;">ELEVATOR 1</span></div>
+    <div style="font-size: 11px; color: #ff00ff; font-weight: bold;">ロック状態: <span id="lock-text" style="color:#aaa;">未固定</span></div>
+
+    <div class="label" style="font-size: 11px; color: #aaa; font-weight: bold; margin: 12px 0 3px 0;">SELECT AIRCRAFT GROUP</div>
+    <select id="aircraftSelect" class="ui-select">
+        <option value="">モデルをロードしてください</option>
+    </select>
+
+    <div class="label" style="font-size: 11px; color: #aaa; font-weight: bold; margin: 12px 0 3px 0;">SELECTED AIRCRAFT CAMERAS</div>
+    <div id="cam-slots" style="font-size: 11px; color: #888; font-family: monospace; padding-left: 5px;">
+        [7] 内蔵カメラ1 : NONE<br>
+        [8] 内蔵カメラ2 : NONE<br>
+        [9] 内蔵カメラ3 : NONE
+    </div>
+
+    <div class="controls-hint">
+        <b>[1]</b> CVN / <b>[2]</b> WALK / <b>[3]</b> SPECTATOR<br>
+        <span style="color:#ffaa00; font-weight:bold;">[中央ドットを機体に合わせてT]：機体牽引モード</span><br>
+        <span style="color:#ff00ff; font-weight:bold;">[O] キー：その場の位置でエレベーターに固定 / 解除</span><br>
+        <span style="color:#aaa;">[3]-[5] エレベーター選択 / [R] 上昇 / [F] 下降 / [Space] ジャンプ</span><br>
+        <span style="color:#ffaa00; font-weight:bold;">[-] / [^] キー：別の機体へ移る</span><br>
+        <span style="color:#00aaff; font-weight:bold;">矢印キー：カメラの視点操作（首を回す）</span><br>
+        <span style="color:#ffaa00; font-weight:bold;">[Tモード中] WASD：カメラと機体が共に1/10の速度で移動</span><br>
+        <span style="color:#ffaa00; font-weight:bold;">[Tモード中] N / M：機体の向きを水平回転</span><br>
+        <span style="color:#aaa;">[7][8][9] でカメラ1〜3を切り替え</span>
+    </div>
+</div>
+
+<script type="importmap">
+{
+    "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+}
+</script>
+
+<script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { Water } from 'three/addons/objects/Water.js';
+    import { Sky } from 'three/addons/objects/Sky.js';
+
+    const sceneObj = new THREE.Scene();
+    let activeCamera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 10, 30000000);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    document.body.appendChild(renderer.domElement);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    sceneObj.add(new THREE.AmbientLight(0xffffff, 1.5)); 
+    const sunLight = new THREE.DirectionalLight(0xffffff, 2.5);
+    sunLight.position.set(10000, 10000, 10000);
+    sceneObj.add(sunLight);
+
+    const waterGeo = new THREE.PlaneGeometry(20000000, 20000000, 1, 1);
+    const water = new Water(waterGeo, {
+        textureWidth: 512, textureHeight: 512,
+        waterNormals: new THREE.TextureLoader().load('https://threejs.org/examples/textures/waternormals.jpg', (t) => { t.wrapS = t.wrapT = THREE.RepeatWrapping; }),
+        sunDirection: new THREE.Vector3(1, 1, 1).normalize(),
+        sunColor: 0xffffff, waterColor: 0x001e0f, distortionScale: 0
+    });
+    water.rotation.x = -Math.PI / 2;
+    sceneObj.add(water);
+
+    const sky = new Sky(); 
+    sky.scale.setScalar(20000000); 
+    sceneObj.add(sky);
+    sky.material.uniforms['sunPosition'].value.set(10000, 10000, 10000);
+
+    let ship = null;
+    let model = null;
+    let cvnCamera = null;
+
+    const walkCamera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 10, 30000000);
+    sceneObj.add(walkCamera);
+    let isWalkMode = false;
+    let isAircraftPushMode = false; 
+    
+    const keys = { KeyW: false, KeyA: false, KeyS: false, KeyD: false, ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false, KeyR: false, KeyF: false, Space: false, KeyN: false, KeyM: false };
+    
+    let camYaw = 0;
+    let camPitch = 0;
+    const moveSpeed = 35;      
+    const lookSpeed = 0.045;   
+
+    const raycaster = new THREE.Raycaster();
+    const downDirection = new THREE.Vector3(0, -1, 0);
+    let laserLength = 83; 
+    let currentGroundY = 5635; 
+    const maxStepHeight = 40;  
+
+    let verticalVelocity = 0;
+    let isGrounded = true;
+    const gravity = 1.2;       
+    const jumpPower = 25;      
+
+    const elevatorGroup = { 1: [], 2: [], 3: [] };
+    const elevatorHeights = { 1: 19.00, 2: 19.00, 3: 19.00 }; 
+    let activeElevatorNum = 1; 
+
+    const elevatorLockedAircraftNames = { 1: null, 2: null, 3: null };
+    const elevatorAircraftOffsets = { 1: 0, 2: 0, 3: 0 };
+
+    const aircraftGroupMap = {};       
+    const aircraftRootObjectMap = {};  
+    let aircraftNamesList = [];    
+    let selectedAircraftName = ""; 
+    let activeCameraSlot = -1;     
+
+    const cameraInitialQuaternions = new Map();
+    const aircraftBaseHeights = new Map();
+
+    const slider = document.getElementById('laserRange');
+    const sliderVal = document.getElementById('laser-val');
+    slider.oninput = (e) => {
+        const offset = parseFloat(e.target.value);
+        sliderVal.innerText = offset;
+        for (let key in aircraftRootObjectMap) {
+            const targetCraft = aircraftRootObjectMap[key];
+            if (targetCraft) {
+                if (!aircraftBaseHeights.has(targetCraft)) {
+                    aircraftBaseHeights.set(targetCraft, targetCraft.position.y);
+                }
+                targetCraft.position.y = aircraftBaseHeights.get(targetCraft) + offset;
+            }
+        }
+    };
+
+    function checkAircraftGroupName(name) {
+        if (!name) return null;
+        for (let i = 1; i <= 13; i++) {
+            if (name === `零戦二一型${i}番機`) return name;
+        }
+        for (let i = 1; i <= 10; i++) {
+            if (name === `九九式艦上爆撃機${i}番機`) return name;
+        }
+        for (let i = 1; i <= 17; i++) {
+            if (name === `九七式艦上攻撃機${i}番機`) return name;
+        }
+        return null;
+    }
+
+    function updateCameraSlotsUI() {
+        const slotsEl = document.getElementById('cam-slots');
+        if (!selectedAircraftName || !aircraftGroupMap[selectedAircraftName]) {
+            slotsEl.innerHTML = `[7] 内蔵カメラ1 : NONE<br>[8] 内蔵カメラ2 : NONE<br>[9] 内蔵カメラ3 : NONE`;
+            return;
+        }
+
+        const cams = aircraftGroupMap[selectedAircraftName];
+        let html = "";
+        for (let i = 0; i < 3; i++) {
+            const keyNum = i + 7;
+            if (cams[i]) {
+                const isActive = (!isWalkMode && !isAircraftPushMode && activeCameraSlot === i);
+                const style = isActive ? "color: #ffaa00; font-weight: bold;" : "color: #aaa;";
+                const prefix = isActive ? "▶ " : "  ";
+                html += `<span style="${style}">${prefix}[${keyNum}] 内蔵カメラ${i+1} : ${cams[i].name}</span><br>`;
+            } else {
+                html += `<span style="color: #444;">  [${keyNum}] 内蔵カメラ${i+1} : 未実装</span><br>`;
+            }
+        }
+        slotsEl.innerHTML = html;
+    }
+
+    function rebuildAircraftSelect() {
+        const selectEl = document.getElementById('aircraftSelect');
+        selectEl.innerHTML = '';
+
+        aircraftNamesList = Object.keys(aircraftGroupMap).sort();
+
+        if (aircraftNamesList.length === 0) {
+            const opt = document.createElement('option');
+            opt.text = "航空機グループが見つかりません";
+            selectEl.add(opt);
+            return;
+        }
+
+        const defaultOpt = document.createElement('option');
+        defaultOpt.value = "";
+        defaultOpt.text = "--- 機体グループを選択 ---";
+        selectEl.add(defaultOpt);
+
+        aircraftNamesList.forEach(name => {
+            const opt = document.createElement('option');
+            opt.value = name;
+            opt.text = name;
+            selectEl.add(opt);
+        });
+    }
+
+    function handleAircraftSelection(name) {
+        selectedAircraftName = name;
+        document.getElementById('aircraftSelect').value = name;
+        activeCameraSlot = -1; 
+        updateCameraSlotsUI();
+        
+        if (selectedAircraftName && aircraftGroupMap[selectedAircraftName].length > 0) {
+            triggerSlotCamera(0); 
+        }
+    }
+
+    document.getElementById('aircraftSelect').onchange = (e) => {
+        handleAircraftSelection(e.target.value);
+    };
+
+    function triggerSlotCamera(slotIndex) {
+        if (!selectedAircraftName || !aircraftGroupMap[selectedAircraftName]) return;
+        const cams = aircraftGroupMap[selectedAircraftName];
+        
+        if (cams[slotIndex]) {
+            isWalkMode = false;
+            isAircraftPushMode = false;
+            activeCameraSlot = slotIndex;
+            activeCamera = cams[slotIndex];
+            activeCamera.aspect = window.innerWidth / window.innerHeight;
+            activeCamera.updateProjectionMatrix();
+
+            camYaw = 0;
+            camPitch = 0;
+
+            document.getElementById('mode-text').innerText = `AIRCRAFT CAM [${slotIndex+7}]`;
+            document.getElementById('mode-text').style.color = "#ffaa00";
+            updateCameraSlotsUI();
+        }
+    }
+
+    function shiftAircraft(direction) {
+        if (aircraftNamesList.length === 0) return;
+        let currentIndex = aircraftNamesList.indexOf(selectedAircraftName);
+        
+        if (currentIndex === -1) {
+            currentIndex = direction > 0 ? 0 : aircraftNamesList.length - 1;
+        } else {
+            currentIndex = (currentIndex + direction + aircraftNamesList.length) % aircraftNamesList.length;
+        }
+        
+        handleAircraftSelection(aircraftNamesList[currentIndex]);
+    }
+
+    document.getElementById('shipFile').onchange = (e) => {
+        const file = e.target.files[0]; if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            const loader = new GLTFLoader();
+            loader.parse(ev.target.result, '', (gltf) => {
+                if (ship) sceneObj.remove(ship);
+                model = gltf.scene;
+
+                cvnCamera = null;
+                elevatorGroup[1] = []; elevatorGroup[2] = []; elevatorGroup[3] = [];
+                elevatorLockedAircraftNames[1] = null; elevatorLockedAircraftNames[2] = null; elevatorLockedAircraftNames[3] = null;
+                elevatorAircraftOffsets[1] = 0; elevatorAircraftOffsets[2] = 0; elevatorAircraftOffsets[3] = 0;
+                document.getElementById('lock-text').innerText = "未固定";
+                document.getElementById('lock-text').style.color = "#aaa";
+                
+                for (let k in aircraftGroupMap) delete aircraftGroupMap[k];
+                for (let k in aircraftRootObjectMap) delete aircraftRootObjectMap[k];
+                cameraInitialQuaternions.clear();
+                aircraftBaseHeights.clear();
+                selectedAircraftName = "";
+                activeCameraSlot = -1;
+                isAircraftPushMode = false;
+
+                model.traverse(child => { 
+                    if (child.isMesh) {
+                        child.frustumCulled = false;
+                        if (child.name.includes("ガラス") || child.name.toLowerCase().includes("glass")) {
+                            child.material.transparent = true; child.material.opacity = 0.3;
+                        }
+                    }
+                    
+                    if (child.name === "エレベーター1") {
+                        elevatorGroup[1].push(child); child.position.y = elevatorHeights[1];
+                    } else if (child.name === "エレベーター2") {
+                        elevatorGroup[2].push(child); child.position.y = elevatorHeights[2];
+                    } else if (child.name === "エレベーター3") {
+                        elevatorGroup[3].push(child); child.position.y = elevatorHeights[3];
+                    }
+
+                    let currentParent = child.parent;
+                    let groupGroupName = checkAircraftGroupName(child.name);
+                    let matchedRootNode = child;
+
+                    while (currentParent) {
+                        let parentGroupName = checkAircraftGroupName(currentParent.name);
+                        if (parentGroupName) {
+                            groupGroupName = parentGroupName;
+                            matchedRootNode = currentParent;
+                        }
+                        currentParent = currentParent.parent;
+                    }
+
+                    if (groupGroupName) {
+                        aircraftRootObjectMap[groupGroupName] = matchedRootNode;
+                    }
+
+                    if (child.isCamera) {
+                        if (child.name === "CVN") {
+                            cvnCamera = child;
+                        } else {
+                            let cParent = child.parent;
+                            let camGroupName = checkAircraftGroupName(child.name);
+                            while (!camGroupName && cParent) {
+                                camGroupName = checkAircraftGroupName(cParent.name);
+                                cParent = cParent.parent;
+                            }
+
+                            if (camGroupName) {
+                                if (!aircraftGroupMap[camGroupName]) {
+                                    aircraftGroupMap[camGroupName] = [];
+                                }
+                                if (aircraftGroupMap[camGroupName].length < 3) {
+                                    aircraftGroupMap[camGroupName].push(child);
+                                    cameraInitialQuaternions.set(child, child.quaternion.clone());
+                                }
+                            }
+                        }
+                    }
+                });
+
+                const box = new THREE.Box3().setFromObject(model);
+                const center = box.getCenter(new THREE.Vector3());
+                model.position.set(-center.x, -center.y, -center.z);
+                
+                const originalSize = 409.383;
+                const currentSize = Math.max(box.getSize(new THREE.Vector3()).x, box.getSize(new THREE.Vector3()).y, box.getSize(new THREE.Vector3()).z);
+                const scale = (originalSize / currentSize) * 66.5 * 15;
+                model.scale.set(scale, scale, scale);
+                
+                ship = new THREE.Group();
+                ship.add(model); 
+                sceneObj.add(ship);
+
+                ship.position.set(0, 5635, 300000);
+
+                if (cvnCamera) {
+                    activeCamera = cvnCamera;
+                    activeCamera.aspect = window.innerWidth / window.innerHeight;
+                    activeCamera.updateProjectionMatrix();
+                }
+                
+                rebuildAircraftSelect();
+                updateCameraSlotsUI();
+
+                for (let key in aircraftRootObjectMap) {
+                    const targetCraft = aircraftRootObjectMap[key];
+                    if (targetCraft) {
+                        aircraftBaseHeights.set(targetCraft, targetCraft.position.y);
+                    }
+                }
+                document.getElementById('laserRange').value = 0;
+                document.getElementById('laser-val').innerText = 0;
+            });
+        };
+        reader.readAsArrayBuffer(file);
+    };
+
+    window.onkeydown = (e) => { 
+        if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+            e.preventDefault();
+        }
+
+        if (e.code === 'Space') {
+            keys.Space = true;
+        } else if (e.code in keys) {
+            keys[e.code] = true;
+        }
+
+        if (e.code === 'Minus') shiftAircraft(-1); 
+        if (e.code === 'Equal') shiftAircraft(1);  
+
+        if (e.code === 'Digit1') {
+            isWalkMode = false; isAircraftPushMode = false; activeCameraSlot = -1;
+            document.getElementById('mode-text').innerText = "CVN CAMERA VIEW";
+            document.getElementById('mode-text').style.color = "#ffcc00";
+            if (cvnCamera) {
+                activeCamera = cvnCamera;
+                activeCamera.aspect = window.innerWidth / window.innerHeight;
+                activeCamera.updateProjectionMatrix();
+            }
+            updateCameraSlotsUI();
+        }
+        
+        if (e.code === 'Digit2') {
+            activeCameraSlot = -1; isAircraftPushMode = false;
+            if (activeCamera) {
+                const targetCam = cvnCamera ? cvnCamera : activeCamera;
+                targetCam.getWorldPosition(walkCamera.position);
+                const worldQuaternion = new THREE.Quaternion();
+                targetCam.getWorldQuaternion(worldQuaternion);
+                const euler = new THREE.Euler().setFromQuaternion(worldQuaternion, 'YXZ');
+                camYaw = euler.y; camPitch = euler.x;
+                currentGroundY = walkCamera.position.y - laserLength;
+                verticalVelocity = 0; isGrounded = true;
+            }
+            isWalkMode = true; 
+            document.getElementById('mode-text').innerText = "FREE WALK MODE";
+            document.getElementById('mode-text').style.color = "#00aaff";
+            activeCamera = walkCamera;
+            activeCamera.aspect = window.innerWidth / window.innerHeight;
+            activeCamera.updateProjectionMatrix();
+            updateCameraSlotsUI();
+        }
+
+        if (e.code === 'Digit3') {
+            isWalkMode = false; isAircraftPushMode = false; activeCameraSlot = -1;
+            document.getElementById('mode-text').innerText = "SPECTATOR MODE";
+            document.getElementById('mode-text').style.color = "#00ff88";
+            if (cvnCamera) activeCamera = cvnCamera;
+            activeElevatorNum = 1;
+            document.getElementById('elevator-text').innerText = "ELEVATOR 1";
+            document.getElementById('elevator-text').style.color = "#00ff88";
+            updateCameraSlotsUI();
+        }
+        if (e.code === 'Digit4') {
+            activeElevatorNum = 2;
+            document.getElementById('elevator-text').innerText = "ELEVATOR 2";
+            document.getElementById('elevator-text').style.color = "#ffff00";
+        }
+        if (e.code === 'Digit5') {
+            activeElevatorNum = 3;
+            document.getElementById('elevator-text').innerText = "ELEVATOR 3";
+            document.getElementById('elevator-text').style.color = "#ff00ff";
+        }
+
+        if (e.code === 'KeyO') {
+            if (!model) return;
+
+            if (elevatorLockedAircraftNames[activeElevatorNum]) {
+                elevatorLockedAircraftNames[activeElevatorNum] = null;
+                document.getElementById('lock-text').innerText = "未固定";
+                document.getElementById('lock-text').style.color = "#aaa";
+            } else {
+                if (selectedAircraftName && aircraftRootObjectMap[selectedAircraftName]) {
+                    const targetCraft = aircraftRootObjectMap[selectedAircraftName];
+                    
+                    elevatorLockedAircraftNames[activeElevatorNum] = selectedAircraftName;
+                    elevatorAircraftOffsets[activeElevatorNum] = targetCraft.position.y - elevatorHeights[activeElevatorNum];
+                    
+                    document.getElementById('lock-text').innerText = `固定中 (${selectedAircraftName})`;
+                    document.getElementById('lock-text').style.color = "#ff00ff";
+                }
+            }
+        }
+
+        if (e.code === 'KeyT') {
+            if (isAircraftPushMode) {
+                isAircraftPushMode = false; isWalkMode = true;
+                document.getElementById('mode-text').innerText = "FREE WALK MODE";
+                document.getElementById('mode-text').style.color = "#00aaff";
+                updateCameraSlotsUI();
+                return;
+            }
+
+            if (model && activeCamera) {
+                raycaster.setFromCamera(new THREE.Vector2(0, 0), activeCamera);
+                const targets = Object.values(aircraftRootObjectMap);
+                const intersects = raycaster.intersectObjects(targets, true);
+
+                if (intersects.length > 0) {
+                    let hitObj = intersects[0].object;
+                    let detectedName = checkAircraftGroupName(hitObj.name);
+                    let cParent = hitObj.parent;
+
+                    while (!detectedName && cParent) {
+                        detectedName = checkAircraftGroupName(cParent.name);
+                        cParent = cParent.parent;
+                    }
+
+                    if (detectedName && aircraftRootObjectMap[detectedName]) {
+                        selectedAircraftName = detectedName;
+                        document.getElementById('aircraftSelect').value = detectedName;
+
+                        isWalkMode = false; isAircraftPushMode = true; activeCameraSlot = -1;
+                        activeCamera = walkCamera; 
+                        
+                        document.getElementById('mode-text').innerText = `AIRCRAFT PUSH MODE (${selectedAircraftName})`;
+                        document.getElementById('mode-text').style.color = "#ffaa00";
+                        document.getElementById('center-dot').style.backgroundColor = "#ffaa00";
+                        document.getElementById('center-dot').style.boxShadow = "0 0 8px rgba(255, 170, 0, 0.8)";
+                        
+                        updateCameraSlotsUI();
+                        return;
+                    }
+                }
+            }
+        }
+
+        if (e.code === 'Digit7') triggerSlotCamera(0);
+        if (e.code === 'Digit8') triggerSlotCamera(1);
+        if (e.code === 'Digit9') triggerSlotCamera(2);
+    };
+    
+    window.onkeyup = (e) => {
+        if (e.code === 'Space') keys.Space = false;
+        else if (e.code in keys) keys[e.code] = false;
+    };
+
+    window.addEventListener('resize', () => {
+        if (activeCamera) {
+            activeCamera.aspect = window.innerWidth / window.innerHeight;
+            activeCamera.updateProjectionMatrix();
+        }
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    function checkGroundCollision(targetPos, currentY) {
+        if (!model) return currentY;
+        const rayOrigin = targetPos.clone();
+        rayOrigin.y = currentY + 50; 
+        raycaster.set(rayOrigin, downDirection);
+        
+        const targets = [model].concat(Object.values(aircraftRootObjectMap));
+        const intersects = raycaster.intersectObjects(targets, true);
+
+        if (intersects.length > 0) {
+            const nextGroundY = intersects[0].point.y;
+            const hitObjectName = intersects[0].object.name;
+            const heightDiff = nextGroundY - currentY;
+            const isElevator = hitObjectName === "エレベーター1" || hitObjectName === "エレベーター2" || hitObjectName === "エレベーター3";
+
+            if (hitObjectName.includes("mesh_1_3") || isElevator || Math.abs(heightDiff) <= maxStepHeight || intersects[0].distance < 300) {
+                return nextGroundY;
+            }
+        }
+        return currentY;
+    }
+
+    function animate() {
+        requestAnimationFrame(animate);
+
+        const targetElevators = elevatorGroup[activeElevatorNum];
+        if (targetElevators && targetElevators.length > 0 && model) {
+            const elevatorSpeed = 0.1; 
+            let currentY = elevatorHeights[activeElevatorNum];
+            let nextY = currentY;
+            
+            if (keys.KeyR) {
+                nextY = Math.min(19.00, currentY + elevatorSpeed);
+            }
+            if (keys.KeyF) {
+                nextY = Math.max(14.191, currentY - elevatorSpeed);
+            }
+            
+            const actualMoveDelta = nextY - currentY;
+            
+            elevatorHeights[activeElevatorNum] = nextY;
+            targetElevators.forEach(ev => { ev.position.y = nextY; });
+
+            // 固定中の艦載機の昇降速度（移動量）のみを20倍に変更
+            for (let i = 1; i <= 3; i++) {
+                const lockedName = elevatorLockedAircraftNames[i];
+                if (lockedName) {
+                    const targetCraft = aircraftRootObjectMap[lockedName];
+                    if (targetCraft) {
+                        if (i === activeElevatorNum) {
+                            targetCraft.position.y += (actualMoveDelta * 20);
+                            elevatorAircraftOffsets[i] = targetCraft.position.y - elevatorHeights[i];
+                        }
+                    }
+                }
+            }
+
+            if (elevatorLockedAircraftNames[activeElevatorNum]) {
+                document.getElementById('lock-text').innerText = `固定中 (${elevatorLockedAircraftNames[activeElevatorNum]})`;
+                document.getElementById('lock-text').style.color = "#ff00ff";
+            } else {
+                document.getElementById('lock-text').innerText = "未固定";
+                document.getElementById('lock-text').style.color = "#aaa";
+            }
+        }
+
+        if (keys.ArrowLeft)  camYaw += lookSpeed;
+        if (keys.ArrowRight) camYaw -= lookSpeed;
+        if (keys.ArrowUp)    camPitch = Math.max(-Math.PI/2 + 0.05, Math.min(Math.PI/2 - 0.05, camPitch + lookSpeed));
+        if (keys.ArrowDown)  camPitch = Math.max(-Math.PI/2 + 0.05, Math.min(Math.PI/2 - 0.05, camPitch - lookSpeed));
+
+        if (!isAircraftPushMode) {
+            document.getElementById('center-dot').style.backgroundColor = "#00ff88";
+            document.getElementById('center-dot').style.boxShadow = "0 0 8px rgba(0, 255, 136, 0.8)";
+        }
+
+        if (isWalkMode) {
+            const qX = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), camPitch);
+            const qY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), camYaw);
+            walkCamera.quaternion.copy(qY).multiply(qX);
+
+            const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(walkCamera.quaternion);
+            const right = new THREE.Vector3(1, 0, 0).applyQuaternion(walkCamera.quaternion);
+            forward.y = 0; forward.normalize();
+            right.y = 0; right.normalize();
+
+            const moveDelta = new THREE.Vector3();
+            if (keys.KeyW) moveDelta.addScaledVector(forward, moveSpeed);
+            if (keys.KeyS) moveDelta.addScaledVector(forward, -moveSpeed);
+            if (keys.KeyA) moveDelta.addScaledVector(right, -moveSpeed);
+            if (keys.KeyD) moveDelta.addScaledVector(right, moveSpeed);
+
+            if (keys.Space && isGrounded) {
+                verticalVelocity = jumpPower; isGrounded = false;
+            }
+
+            if (model && moveDelta.lengthSq() > 0) {
+                const nextPosition = walkCamera.position.clone().add(moveDelta);
+                const confirmedY = checkGroundCollision(nextPosition, currentGroundY);
+                walkCamera.position.copy(nextPosition);
+                if (isGrounded) currentGroundY = confirmedY;
+            }
+
+            if (!isGrounded) {
+                verticalVelocity -= gravity; currentGroundY += verticalVelocity;
+                const rayOrigin = walkCamera.position.clone();
+                rayOrigin.y = currentGroundY + 50;
+                raycaster.set(rayOrigin, downDirection);
+                
+                const targets = [model].concat(Object.values(aircraftRootObjectMap));
+                const intersects = raycaster.intersectObjects(targets, true);
+
+                if (intersects.length > 0) {
+                    const actualMeshY = intersects[0].point.y;
+                    if (currentGroundY <= actualMeshY) {
+                        currentGroundY = actualMeshY; verticalVelocity = 0; isGrounded = true;
+                    }
+                }
+            } else if (moveDelta.lengthSq() === 0 && model) {
+                const rayOrigin = walkCamera.position.clone();
+                rayOrigin.y = currentGroundY + 50;
+                raycaster.set(rayOrigin, downDirection);
+                const targets = [model].concat(Object.values(aircraftRootObjectMap));
+                const intersects = raycaster.intersectObjects(targets, true);
+                if (intersects.length > 0) currentGroundY = intersects[0].point.y;
+            }
+
+            walkCamera.position.y = currentGroundY + laserLength;
+
+        } else if (isAircraftPushMode && selectedAircraftName) {
+            const qX = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), camPitch);
+            const qY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), camYaw);
+            walkCamera.quaternion.copy(qY).multiply(qX);
+
+            const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(walkCamera.quaternion);
+            const right = new THREE.Vector3(1, 0, 0).applyQuaternion(walkCamera.quaternion);
+            forward.y = 0; forward.normalize();
+            right.y = 0; right.normalize();
+
+            const pushSpeed = moveSpeed * 0.1; 
+            const cameraMoveDelta = new THREE.Vector3();
+            if (keys.KeyW) cameraMoveDelta.addScaledVector(forward, pushSpeed);
+            if (keys.KeyS) cameraMoveDelta.addScaledVector(forward, -pushSpeed);
+            if (keys.KeyA) cameraMoveDelta.addScaledVector(right, -pushSpeed);
+            if (keys.KeyD) cameraMoveDelta.addScaledVector(right, pushSpeed);
+
+            if (model && cameraMoveDelta.lengthSq() > 0) {
+                const nextCamPos = walkCamera.position.clone().add(cameraMoveDelta);
+                currentGroundY = checkGroundCollision(nextCamPos, currentGroundY);
+                walkCamera.position.copy(nextCamPos);
+            }
+            walkCamera.position.y = currentGroundY + laserLength;
+
+            const targetCraft = aircraftRootObjectMap[selectedAircraftName];
+            if (targetCraft && model) {
+                if (cameraMoveDelta.lengthSq() > 0) {
+                    const scaledDelta = cameraMoveDelta.clone().divideScalar(model.scale.x);
+                    targetCraft.position.add(scaledDelta);
+                    
+                    for (let i = 1; i <= 3; i++) {
+                        if (elevatorLockedAircraftNames[i] === selectedAircraftName) {
+                            elevatorAircraftOffsets[i] = targetCraft.position.y - elevatorHeights[i];
+                        }
+                    }
+                }
+                
+                // 水平旋回速度を30分の1に調整 (1/30 = 0.033333...)
+                const rotSpeed = pushSpeed * 0.03333;
+                if (keys.KeyN) {
+                    const rotQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rotSpeed);
+                    targetCraft.quaternion.premultiply(rotQ);
+                }
+                if (keys.KeyM) {
+                    const rotQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -rotSpeed);
+                    targetCraft.quaternion.premultiply(rotQ);
+                }
+            }
+        } else if (!isWalkMode && !isAircraftPushMode && activeCameraSlot !== -1 && activeCamera) {
+            const initQ = cameraInitialQuaternions.get(activeCamera);
+            if (initQ) {
+                const qX = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), camPitch);
+                const qY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), camYaw);
+                activeCamera.quaternion.copy(initQ).multiply(qY).multiply(qX);
+            }
+        }
+
+        if (activeCamera) {
+            renderer.render(sceneObj, activeCamera);
+        }
+    }
+    animate();
+</script>
+
+</body>
+</html>
